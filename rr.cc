@@ -3,7 +3,7 @@
 #include "ns3/internet-module.h"
 #include "ns3/point-to-point-module.h"
 #include "ns3/traffic-control-module.h"
-
+#include <cmath>
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
@@ -101,6 +101,8 @@ void OnRecv(Ptr<Socket> s)
 // ---------------------------------------------------------------------------
 // Envio CBR com reagendamento
 // ---------------------------------------------------------------------------
+static std::map<uint32_t, bool> g_poi;     // porta -> chegadas Poisson?
+static Ptr<UniformRandomVariable> g_u;     // criada em main
 void SendPkt(Ptr<Socket> s, uint32_t flow, uint32_t size, Time interval, Time stop)
 {
     if (Simulator::Now() >= stop)
@@ -117,7 +119,14 @@ void SendPkt(Ptr<Socket> s, uint32_t flow, uint32_t size, Time interval, Time st
         g_sent[flow]++;
     }
     s->Send(p);
-    Simulator::Schedule(interval, &SendPkt, s, flow, size, interval, stop);
+    Time next = interval;
+if (g_poi[flow])
+{
+    // Exponencial com média = interval: -mean * ln(U)
+    double u = g_u->GetValue(); // [0,1)
+    next = Seconds(-std::log(1.0 - u) * interval.GetSeconds());
+}
+Simulator::Schedule(next, &SendPkt, s, flow, size, interval, stop);
 }
 
 // ---------------------------------------------------------------------------
@@ -142,16 +151,19 @@ int main(int argc, char* argv[])
     std::string out = "resumo.csv";
     std::string raw = "";         // se vazio, não grava atrasos individuais
 
-    CommandLine cmd(__FILE__);
-    cmd.AddValue("exp", "B ou C", exp);
-    cmd.AddValue("embbFrac", "fração eMBB (exp B)", embbFrac);
-    cmd.AddValue("uesPerRu", "UEs por RU (exp C)", uesPerRu);
-    cmd.AddValue("run", "rodada (seed)", run);
-    cmd.AddValue("simTime", "tempo de simulação (s)", simTime);
-    cmd.AddValue("embbPerUeMbps", "taxa eMBB por UE em Mb/s (exp C)", embbPerUeMbps);
-    cmd.AddValue("out", "CSV de resumo por fluxo", out);
-    cmd.AddValue("raw", "CSV com atrasos URLLC individuais (opcional)", raw);
-    cmd.Parse(argc, argv);
+    bool embbPoisson = false;   // declarar antes do CommandLine
+
+CommandLine cmd(__FILE__);
+cmd.AddValue("exp", "B ou C", exp);
+cmd.AddValue("embbFrac", "fração eMBB (exp B)", embbFrac);
+cmd.AddValue("uesPerRu", "UEs por RU (exp C)", uesPerRu);
+cmd.AddValue("run", "rodada (seed)", run);
+cmd.AddValue("simTime", "tempo de simulação (s)", simTime);
+cmd.AddValue("embbPerUeMbps", "taxa eMBB por UE em Mb/s (exp C)", embbPerUeMbps);
+cmd.AddValue("out", "CSV de resumo por fluxo", out);
+cmd.AddValue("raw", "CSV com atrasos URLLC individuais (opcional)", raw);
+cmd.AddValue("embbPoisson", "eMBB com chegadas de Poisson (1 ou 0)", embbPoisson);
+cmd.Parse(argc, argv);
 
     if (exp == "B")
     {
@@ -160,6 +172,12 @@ int main(int argc, char* argv[])
 
     RngSeedManager::SetSeed(1);
     RngSeedManager::SetRun(run);
+    
+    cmd.AddValue("embbPoisson", "eMBB com chegadas de Poisson (true/false)", embbPoisson);
+    // ...
+    g_u = CreateObject<UniformRandomVariable>();
+
+    
 
     // -----------------------------------------------------------------------
     // Topologia: v1..v4 = RUs, v5..v6 = DUs, v7..v9 = TNs, v10 = CU
@@ -232,6 +250,7 @@ tch.SetRootQueueDisc("ns3::FqCoDelQueueDisc",
             {
                 uint32_t p = portCounter++;
                 g_meta[p] = FlowMeta{ru, ue, k};
+		g_poi[p] = (k == 0 && embbPoisson);
 
                 Ptr<Socket> rx = Socket::CreateSocket(nodes.Get(ru), UdpSocketFactory::GetTypeId());
                 rx->Bind(InetSocketAddress(Ipv4Address::GetAny(), p));

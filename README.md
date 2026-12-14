@@ -17,6 +17,3 @@ cd ~/ns-3.47
     done
   done
 } | xargs -P 3 -I{} ./ns3 run "topo-rr {}" --no-build 2>&1 | tee log_C100.txt
-
-
-Powered by Antrophic :> S2 <:
